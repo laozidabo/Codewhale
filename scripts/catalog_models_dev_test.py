@@ -6,9 +6,11 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 from pathlib import Path
 
@@ -18,6 +20,30 @@ SEED = ROOT / "crates" / "config" / "assets" / "models_dev.bundled.json"
 
 
 class CatalogModelsDevScriptTests(unittest.TestCase):
+    @unittest.skipUnless(shutil.which("bash"), "the refresh workflow runs in bash")
+    def test_refresh_stops_before_locking_when_discovery_fails(self) -> None:
+        workflow = (ROOT / ".github/workflows/catalog-refresh.yml").read_text()
+        step = workflow.split("      - name: Propose new models, re-lock and render\n", 1)[1]
+        commands = textwrap.dedent(step.split("        run: |\n", 1)[1].split("      - name:", 1)[0])
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = Path(directory)
+            (fixture / "web").mkdir()
+            driver = """
+python3() {
+  echo "$3" >> "$RUNNER_TEMP/calls"
+  if [[ "$3" == discover ]]; then echo discovery-output; return 23; fi
+}
+node() { echo derive >> "$RUNNER_TEMP/calls"; }
+"""
+            result = subprocess.run(
+                ["bash", "-e", "-c", driver + commands], cwd=fixture,
+                env={**os.environ, "RUNNER_TEMP": directory, "CODEWHALE_MODELS_DEV_PATH": "fixture.json"},
+                capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 23, result.stderr)
+            self.assertEqual((fixture / "calls").read_text().splitlines(), ["discover"])
+            self.assertEqual((fixture / "discover.txt").read_text().strip(), "discovery-output")
+
     def test_snapshot_check_validates_offline_seed(self) -> None:
         proc = subprocess.run(
             [sys.executable, str(SCRIPT), "snapshot", "--check", str(SEED)],
