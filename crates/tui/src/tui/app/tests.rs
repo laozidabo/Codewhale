@@ -6011,6 +6011,26 @@ fn settle_queue_after_turn_holds_queue_on_interrupted_and_failed_turns() {
 }
 
 #[test]
+fn failed_turn_holds_a_follow_up_that_is_being_edited() {
+    use codewhale_engine::core::events::TurnOutcomeStatus;
+
+    let mut app = App::new(test_options(false), &Config::default());
+    let message = QueuedMessage::new("follow-up".to_string(), None);
+    app.queue_message(message.clone());
+    assert!(app.pop_last_queued_into_draft());
+    assert!(
+        app.settle_queue_after_turn(TurnOutcomeStatus::Failed)
+            .is_none()
+    );
+    assert!(app.cancel_queued_draft_edit());
+    assert!(
+        app.settle_queue_after_turn(TurnOutcomeStatus::Completed)
+            .is_none()
+    );
+    assert_eq!(app.take_queued_message_for_dispatch(0), Some(message));
+}
+
+#[test]
 fn sticky_error_ttl_is_capped_and_clears_on_composer_activity() {
     let mut app = App::new(test_options(false), &Config::default());
     app.set_sticky_status("workflow failed", StatusToastLevel::Error, None);

@@ -991,6 +991,7 @@ pub(crate) fn build_preview_request_inputs(
         extension_command: None,
         approved_plan: None,
         owner_input: false,
+        held_on_edit_cancel: false,
         history_echoed: false,
     };
     let context =

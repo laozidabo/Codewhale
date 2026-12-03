@@ -9928,6 +9928,8 @@ fn apply_loaded_session_keeps_user_authored_shell_event_lookalikes() {
 
 #[test]
 fn same_session_persisted_draft_restores_exact_composer_text() {
+    use codewhale_engine::core::events::TurnOutcomeStatus;
+
     let mut app = create_test_app();
     app.current_session_id = Some("session-with-draft".to_string());
     let state = OfflineQueueState {
@@ -9949,6 +9951,17 @@ fn same_session_persisted_draft_restores_exact_composer_text() {
             .as_ref()
             .map(|draft| draft.display.as_str()),
         Some("real unsent draft\nwith a second line")
+    );
+    assert!(app.cancel_queued_draft_edit());
+    assert!(
+        app.settle_queue_after_turn(TurnOutcomeStatus::Completed)
+            .is_none()
+    );
+    let retained = app.take_queued_message_for_dispatch(0).expect("held draft");
+    assert_eq!(retained.display, "real unsent draft\nwith a second line");
+    assert_eq!(
+        retained.skill_instruction.as_deref(),
+        Some("review this draft")
     );
 }
 
@@ -14451,6 +14464,46 @@ async fn refused_explicit_queue_send_reports_only_its_restoration() {
             .iter()
             .any(|notice| notice.text == app.tr(MessageId::ToastSentIntoTurn))
     );
+}
+
+#[tokio::test]
+async fn cancelled_held_edit_keeps_preparing_steers_in_their_queue_segment() {
+    let config = Config::default();
+    for prepare_held in [false, true] {
+        let engine = mock_engine_handle();
+        let mut app = create_test_app();
+        app.is_loading = true;
+        let _rx = steer_completion_channel(&mut app);
+        for text in ["editing", "other held", "A", "B", "C"] {
+            app.queue_message(QueuedMessage::new(text.into(), None));
+        }
+        app.held_restored_queue = 2;
+        if prepare_held {
+            send_queued_message_at_index_now(&mut app, &config, &engine.handle, 1)
+                .await
+                .unwrap();
+        }
+        let live_start = app.held_restored_queue;
+        for index in [live_start, live_start + 1] {
+            send_queued_message_at_index_now(&mut app, &config, &engine.handle, index)
+                .await
+                .unwrap();
+        }
+        assert!(app.pop_first_queued_into_draft());
+        assert!(app.cancel_queued_draft_edit());
+        let (projected, held, _) = recovered_steer_queue(&app);
+        assert_eq!(
+            projected
+                .iter()
+                .map(|m| m.display.as_str())
+                .collect::<Vec<_>>(),
+            ["other held", "editing", "A", "B", "C"]
+        );
+        assert_eq!(held, 2);
+        app.cancel_in_flight_dispatch();
+        assert_eq!(app.queued_messages, projected);
+        assert_eq!(app.held_restored_queue, held);
+    }
 }
 
 #[tokio::test]

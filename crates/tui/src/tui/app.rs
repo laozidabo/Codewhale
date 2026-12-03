@@ -7454,9 +7454,23 @@ impl App {
         if status == codewhale_engine::core::events::TurnOutcomeStatus::Completed {
             self.pop_queued_message()
         } else {
-            self.held_restored_queue = self.queued_messages.len();
+            self.hold_queued_messages_for_review();
             None
         }
+    }
+
+    pub(crate) fn hold_queued_messages_for_review(&mut self) {
+        self.held_restored_queue = self.queued_messages.len();
+        if let Some(draft) = &mut self.queued_draft {
+            draft.held_on_edit_cancel = true;
+        }
+    }
+
+    pub(crate) fn take_queued_message_for_edit(&mut self, index: usize) -> Option<QueuedMessage> {
+        let was_held = index < self.held_restored_queue;
+        let mut message = self.remove_queued_message(index)?;
+        message.held_on_edit_cancel = was_held;
+        Some(message)
     }
 
     pub fn remove_queued_message(&mut self, index: usize) -> Option<QueuedMessage> {
@@ -7514,10 +7528,9 @@ impl App {
         if !self.input.is_empty() || self.queued_draft.is_some() {
             return false;
         }
-        let Some(msg) = self.remove_queued_message(index) else {
+        let Some(msg) = self.take_queued_message_for_edit(index) else {
             return false;
         };
-        self.held_restored_queue = self.held_restored_queue.min(self.queued_messages.len());
         self.input = msg.display.clone();
         self.cursor_position = char_count(&self.input);
         self.selected_attachment_index = None;
@@ -7527,12 +7540,21 @@ impl App {
     }
 
     /// Stop editing a queued follow-up and put the original queued message back
-    /// at the tail of the queue.
+    /// at the tail of its held or live portion of the queue.
     pub fn cancel_queued_draft_edit(&mut self) -> bool {
-        let Some(draft) = self.queued_draft.take() else {
+        let Some(mut draft) = self.queued_draft.take() else {
             return false;
         };
-        self.queued_messages.push_back(draft);
+        if std::mem::take(&mut draft.held_on_edit_cancel) {
+            let mut index = self.held_restored_queue;
+            self.queued_messages.insert(index, draft);
+            for pending in self.preparing_steers.iter_mut().rev() {
+                index = pending.include_held_queue_position(index);
+            }
+            self.held_restored_queue += 1;
+        } else {
+            self.queued_messages.push_back(draft);
+        }
         self.clear_input_recoverable();
         self.needs_redraw = true;
         true

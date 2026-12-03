@@ -67,6 +67,7 @@ pub(crate) fn queued_session_to_ui(msg: QueuedSessionMessage) -> QueuedMessage {
         extension_command: None,
         approved_plan: None,
         owner_input: false,
+        held_on_edit_cancel: false,
         // Persistence does not carry this flag; restore may re-echo or rely on
         // pending preview. Live Queue path sets true after painting.
         history_echoed: false,
@@ -1469,6 +1470,21 @@ pub(crate) struct PreparingSteer {
 }
 
 impl PreparingSteer {
+    pub(crate) fn include_held_queue_position(&mut self, index: usize) -> usize {
+        let was_held = matches!(
+            self.recovery,
+            DispatchRecovery::Queued { was_held: true, .. }
+        );
+        if index < self.queue_index || (index == self.queue_index && !was_held) {
+            self.queue_index += 1;
+            index
+        } else if matches!(self.recovery, DispatchRecovery::Queued { .. }) {
+            index + 1
+        } else {
+            index
+        }
+    }
+
     pub(crate) fn forget_queue_position(&mut self, index: usize) -> usize {
         if index < self.queue_index {
             self.queue_index -= 1;
@@ -1560,7 +1576,7 @@ fn start_next_steer(app: &mut App, engine_handle: &EngineHandle) -> bool {
             }
             if !origin.tx_op.same_channel(&engine.tx_op) || workspace != app.workspace || session != app.current_session_id {
                 restore_preparing_steers(app);
-                app.held_restored_queue = app.queued_messages.len();
+                app.hold_queued_messages_for_review();
                 app.show_command_result("Steering was interrupted by a workspace or session change. Recovered input is held for review.", StatusToastLevel::Warning);
                 return Ok(());
             }

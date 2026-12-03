@@ -253,7 +253,6 @@ pub(crate) fn restore_matching_offline_queue_state(
         .into_iter()
         .map(queued_session_to_ui)
         .collect();
-    app.held_restored_queue = app.queued_messages.len();
     if let Some(draft) = state.draft.map(queued_session_to_ui) {
         app.input.clone_from(&draft.display);
         app.cursor_position = app.input.chars().count();
@@ -264,6 +263,7 @@ pub(crate) fn restore_matching_offline_queue_state(
     } else {
         app.queued_draft = None;
     }
+    app.hold_queued_messages_for_review();
     app.needs_redraw = true;
     true
 }
@@ -2287,8 +2287,8 @@ fn commit_fresh_session(app: &mut App, mut pending: PendingFreshSession) -> bool
         for message in &mut app.queued_messages {
             message.history_echoed = false;
         }
-        app.held_restored_queue = app.queued_messages.len();
         app.queued_draft = queued_draft;
+        app.hold_queued_messages_for_review();
     }
     app.session_artifacts.clear();
     app.session_context_references.clear();

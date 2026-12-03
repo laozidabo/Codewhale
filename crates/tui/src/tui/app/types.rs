@@ -270,6 +270,7 @@ pub struct QueuedMessage {
     )>,
     pub approved_plan: Option<String>,
     pub owner_input: bool,
+    pub(crate) held_on_edit_cancel: bool,
     /// True once this turn has been painted into `history` as `HistoryCell::User`.
     /// Queue/offline submit echoes before the model runs; Immediate prepare skips
     /// a second paint when this is set so drained queued turns do not double.
@@ -388,6 +389,7 @@ impl QueuedMessage {
             extension_command: None,
             approved_plan: None,
             owner_input: true,
+            held_on_edit_cancel: false,
             history_echoed: false,
         }
     }

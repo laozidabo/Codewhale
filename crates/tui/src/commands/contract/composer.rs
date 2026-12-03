@@ -29,7 +29,7 @@ impl CommandComposerContext for ComposerAdapter<'_> {
 
     fn edit_queued(&mut self, index: usize, status: String) -> bool {
         let mut app = self.host.app.borrow_mut();
-        let Some(entry) = app.remove_queued_message(index) else {
+        let Some(entry) = app.take_queued_message_for_edit(index) else {
             return false;
         };
         app.input = entry.display.clone();
@@ -160,6 +160,35 @@ mod tests {
         assert!(
             msg.contains(&*tr(Locale::En, MessageId::CmdQueueMissingIndex)),
             "msg={msg:?}"
+        );
+    }
+
+    #[test]
+    fn cancelling_a_held_queue_edit_keeps_it_out_of_auto_dispatch() {
+        use codewhale_engine::core::events::TurnOutcomeStatus;
+
+        let tmpdir = TempDir::new().unwrap();
+        let mut app = create_test_app_with_tmpdir(&tmpdir);
+        let held = QueuedMessage::new("held".to_string(), Some("original skill".to_string()));
+        let live = QueuedMessage::new("live".to_string(), None);
+        app.queue_message(held.clone());
+        assert!(
+            app.settle_queue_after_turn(TurnOutcomeStatus::Failed)
+                .is_none()
+        );
+        app.queue_message(live.clone());
+
+        queue(&mut app, Some("edit 1"));
+        assert_eq!(app.input, "held");
+        assert!(app.cancel_queued_draft_edit());
+        assert!(
+            app.settle_queue_after_turn(TurnOutcomeStatus::Completed)
+                .is_none()
+        );
+        assert_eq!(app.take_queued_message_for_dispatch(0), Some(held));
+        assert_eq!(
+            app.settle_queue_after_turn(TurnOutcomeStatus::Completed),
+            Some(live)
         );
     }
 
