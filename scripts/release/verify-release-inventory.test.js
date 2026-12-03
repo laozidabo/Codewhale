@@ -7,7 +7,8 @@ const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
 
-const { allReleaseAssetNames, CHECKSUM_MANIFEST } = require("../../npm/codewhale/scripts/artifacts");
+const { allReleaseAssetNames, CHECKSUM_MANIFEST, CHECKSUM_SIGNATURE } = require("../../npm/codewhale/scripts/artifacts");
+const { HOST_CATALOG } = require("../../npm/codewhale/scripts/compiled-hosts");
 const { run } = require("./verify-release-inventory");
 
 const REPO = "codewhale-hq/CodeWhale";
@@ -78,6 +79,28 @@ test("a partial, unfinished or resized draft is never published", (t) => {
     assert.equal(releases[0].draft, true, label);
     assert.equal(calls.some((call) => call.includes("PATCH")), false, label);
   }
+});
+
+test("drafts require every optional asset staged for this release", (t) => {
+  const dir = localAssets(t);
+  const catalog = { schema: 1, version: TAG.slice(1), source_sha: "a".repeat(40), bundle_sha256: "b".repeat(64), hosts: [] };
+  fs.writeFileSync(path.join(dir, HOST_CATALOG), JSON.stringify(catalog));
+  fs.writeFileSync(path.join(dir, CHECKSUM_SIGNATURE), "detached signature fixture");
+
+  const assets = fs.readdirSync(dir).map((name) => {
+    const bytes = fs.readFileSync(path.join(dir, name));
+    return { name, state: "uploaded", size: bytes.length, digest: `sha256:${crypto.hash("sha256", bytes)}` };
+  });
+  for (const missing of [HOST_CATALOG, CHECKSUM_SIGNATURE]) {
+    const draft = { id: 7, tag_name: TAG, draft: true, assets: assets.filter((asset) => asset.name !== missing) };
+    const { gh, calls } = fakeGh([draft]);
+    assert.throws(() => run(["--draft", "--asset-dir", dir, "--publish", REPO, TAG], gh), /missing:/);
+    assert.equal(draft.draft, true);
+    assert.equal(calls.some((call) => call.includes("PATCH")), false);
+  }
+  const complete = { id: 7, tag_name: TAG, draft: true, assets };
+  run(["--draft", "--asset-dir", dir, "--publish", REPO, TAG], fakeGh([complete]).gh, () => {});
+  assert.equal(complete.draft, false);
 });
 
 test("zero or several drafts for the tag need a maintainer, not a guess", () => {
