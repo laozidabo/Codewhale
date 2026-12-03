@@ -595,7 +595,7 @@ owner = "crates/plugins/src/agent_plugin.rs"
 [[feature]]
 id = "claude-settings-import"
 name = "Claude settings import"
-summary = "/import-claude plans a reviewable import of Claude Code settings and servers."
+summary = "/import-claude previews Claude settings and servers and reports source problems even when nothing can be imported."
 status = "stable"
 surfaces = { tui = "stable" }
 owner = "crates/net/src/import_claude.rs"

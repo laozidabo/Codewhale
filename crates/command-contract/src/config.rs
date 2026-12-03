@@ -577,7 +577,10 @@ pub struct CommandClaudePlan {
 impl CommandClaudePlan {
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.mcp_candidates.is_empty()
+        self.sources
+            .iter()
+            .all(|(_, status)| matches!(status, CommandSourceStatus::NotFound))
+            && self.mcp_candidates.is_empty()
             && self.per_project_mcp.is_empty()
             && self.env_safe.is_empty()
             && self.env_skipped.is_empty()
