@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "683821d668e084766a01ac7e4fb2650313f4d974f85fc16810afd3a194d703f1"
+    "sha256": "8f38aa3518ac933e911de85bca2a45098acc29512f72b4defd74bf04c3f6f1ba"
   },
   "features": [
     {
@@ -1397,7 +1397,7 @@
     {
       "id": "usage-statistics",
       "name": "Usage statistics",
-      "summary": "Read-only native usage subtotals and execution diagnostics; missing coverage stays explicit.",
+      "summary": "Read-only usage totals and diagnostics report gaps. Out-of-range subagent receipts use no inspection budget.",
       "status": "experimental",
       "surfaces": {
         "tui": "partial"
