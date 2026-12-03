@@ -81,6 +81,7 @@ const wsClient = new Lark.WSClient({
 const FEISHU_SYSTEM_PROMPT =
   "You are being controlled from a Feishu/Lark phone chat. Keep status updates concise. Ask for tool approvals when needed; do not assume mobile messages imply blanket approval.";
 
+const observingTurns = new Set();
 const threadStore = await ThreadStore.open(config.threadMapPath);
 await settleLegacyOwners(
   threadStore,
@@ -142,7 +143,10 @@ async function handleIncomingMessage(event) {
 
     // Only an admitted sender may change delivery/recovery provenance.
     const { chatId, chatType, openId, unionId, userId } = identity;
+    const previous = await threadStore.getChat(chatId);
     await threadStore.patchChat(chatId, {
+      ...(previous?.activeTurnId && !Object.hasOwn(previous, "activeReplyToMessageId")
+        ? { activeReplyToMessageId: previous.replyToMessageId || null } : {}),
       authorizedIdentity: { chatId, chatType, openId, unionId, userId },
       replyToMessageId: identity.messageId,
       updatedAt: new Date().toISOString()
@@ -256,16 +260,21 @@ async function runPrompt(chatId, prompt, identity) {
   const effectiveModel = state?.model || config.model;
   const detail = await runtimeJson(`/v1/threads/${encodeURIComponent(state.threadId)}`);
   const activeBlock = activeTurnBlock(detail, state);
-  if (activeBlock) {
-    await threadStore.patchChat(chatId, {
-      activeTurnId: activeBlock.turnId,
-      updatedAt: new Date().toISOString()
-    });
-    await sendText(chatId, activeBlock.message);
+  const current = await threadStore.getChat(chatId);
+  if (current?.threadId !== state.threadId) {
+    await sendText(chatId, "The selected thread changed. Send your prompt again in the current thread.");
     return;
   }
-  if (state.activeTurnId) {
-    await threadStore.patchChat(chatId, { activeTurnId: null });
+  if (current.activeTurnId) {
+    await sendText(chatId, activeBlock?.message || `The bridge is still delivering turn ${current.activeTurnId}. Send your prompt again after delivery.`);
+    if (!observingTurns.has(JSON.stringify([chatId, state.threadId, current.activeTurnId]))) {
+      await reattachActiveTurns(new Set([state.threadId]));
+    }
+    return;
+  }
+  if (activeBlock) {
+    await sendText(chatId, activeBlock.message);
+    return;
   }
   const sinceSeq = Number(detail.latest_seq || state.lastSeq || 0);
 
@@ -293,15 +302,14 @@ async function runPrompt(chatId, prompt, identity) {
   }
   await threadStore.patchChat(chatId, {
     activeTurnId: turnId || null,
+    activeReplyToMessageId: identity?.messageId || state.replyToMessageId || null,
     lastSeq: sinceSeq,
     responseText: "",
     updatedAt: new Date().toISOString()
   });
   await sendText(chatId, `Started turn ${turnId || "(unknown)"}`);
 
-  if (await streamTurnEvents(chatId, state.threadId, turnId, sinceSeq)) {
-    await threadStore.finishObservedTurn(chatId, state.threadId, turnId);
-  }
+  await streamTurnEvents(chatId, state.threadId, turnId, sinceSeq);
 }
 
 async function reattachActiveTurns(onlyThreadIds = null) {
@@ -315,40 +323,38 @@ async function reattachActiveTurns(onlyThreadIds = null) {
         !isAllowed(identity, config.allowlist, config.allowUnlisted)) continue;
     if (threadStore.ownershipPending(chatId, state.threadId)) continue;
     if (!threadStore.ownsThread(chatId, state.threadId)) {
-      await threadStore.patchChat(chatId, { activeTurnId: null, updatedAt: new Date().toISOString() });
+      await threadStore.finishObservedTurn(chatId, state.threadId, state.activeTurnId);
       continue;
     }
 
     const detail = await runtimeJson(`/v1/threads/${encodeURIComponent(state.threadId)}`);
-    const runningTurn = latestRunningTurn(detail);
-    if (!runningTurn) {
-      await threadStore.patchChat(chatId, {
-        activeTurnId: null,
-        lastSeq: Number(detail.latest_seq || state.lastSeq || 0),
-        responseText: "",
-        updatedAt: new Date().toISOString()
-      });
-      await sendText(chatId, `Bridge restarted. No active turn remains for ${state.threadId}.`);
+    const turnId = state.activeTurnId;
+    if (!threadStore.observedTurn(chatId, state.threadId, turnId)) continue;
+    const delivery = { threadId: state.threadId, turnId, replyToMessageId: Object.hasOwn(state, "activeReplyToMessageId") ? state.activeReplyToMessageId : state.replyToMessageId };
+    const savedTurn = detail.turns?.find((turn) => turn.id === turnId);
+    if (!savedTurn) {
+      await sendText(chatId, `Bridge restarted. Turn ${turnId} is missing from thread ${state.threadId}. Its delivery checkpoint was retained.`, delivery);
+      continue;
+    }
+    const sinceSeq = Number(state.lastSeq || 0);
+    const terminal = ["completed", "failed", "interrupted", "canceled"].includes(savedTurn.status);
+    if (terminal && sinceSeq >= detail.latest_seq && !state.responseText) {
+      await threadStore.finishObservedTurn(chatId, state.threadId, turnId);
       continue;
     }
 
-    const turnId = runningTurn.id || state.activeTurnId;
-    const sinceSeq = Number(state.lastSeq || 0);
-    await threadStore.patchChat(chatId, {
-      activeTurnId: turnId,
-      updatedAt: new Date().toISOString()
-    });
-    await sendText(
-      chatId,
-      `Bridge restarted. Reattaching to active turn ${turnId} from seq ${sinceSeq}.`
-    );
-    if (await streamTurnEvents(chatId, state.threadId, turnId, sinceSeq)) {
-      await threadStore.finishObservedTurn(chatId, state.threadId, turnId);
-    }
+    await sendText(chatId, `Bridge restarted. Recovering turn ${turnId} from seq ${sinceSeq}.`, delivery);
+    await streamTurnEvents(chatId, state.threadId, turnId, sinceSeq, terminal, delivery);
   }
 }
 
-async function streamTurnEvents(chatId, threadId, turnId, sinceSeq) {
+async function streamTurnEvents(chatId, threadId, turnId, sinceSeq, alreadyTerminal = false, delivery) {
+  const saved = threadStore.observedTurn(chatId, threadId, turnId);
+  const key = JSON.stringify([chatId, threadId, turnId]);
+  if (!saved || observingTurns.has(key)) return false;
+  observingTurns.add(key);
+  const target = delivery || { threadId, turnId, replyToMessageId: Object.hasOwn(saved, "activeReplyToMessageId") ? saved.activeReplyToMessageId : saved.replyToMessageId };
+  const send = (text) => sendText(chatId, text, target);
   let sentProgressAt = Date.now();
   return observeTurn({
     fetchEvents: (seq, signal) => fetch(
@@ -357,20 +363,21 @@ async function streamTurnEvents(chatId, threadId, turnId, sinceSeq) {
     ),
     threadId,
     turnId,
-    sinceSeq,
-    responseText: (await threadStore.getChat(chatId))?.responseText || "",
+    sinceSeq: saved.lastSeq ?? sinceSeq,
+    responseText: saved.responseText || "",
+    stillObserving: () => threadStore.observedTurn(chatId, threadId, turnId),
     timeoutMs: config.turnTimeoutMs,
-    saveCursor: (cursor) => threadStore.patchChat(chatId, cursor),
+    saveCursor: (cursor) => threadStore.patchObservedTurn(chatId, threadId, turnId, cursor),
+    saveTerminalCursor: (cursor) => threadStore.finishObservedTurn(chatId, threadId, turnId, cursor),
     onDelta: async (text) => {
       const now = Date.now();
       if (text.length <= config.maxReplyChars || now - sentProgressAt <= 15000) return text;
       const [head, rest] = splitAtCodePoint(text, config.maxReplyChars);
-      await sendText(chatId, head);
+      await send(head);
       sentProgressAt = now;
       return rest;
     },
-    onApproval: (approval) => sendText(
-      chatId,
+    onApproval: alreadyTerminal ? undefined : (approval) => send(
       [
         "Approval required",
         `tool=${approval.tool_name || "unknown"}`,
@@ -383,9 +390,9 @@ async function streamTurnEvents(chatId, threadId, turnId, sinceSeq) {
         .filter(Boolean)
         .join("\n")
     ),
-    onTerminal: (outcome) => sendText(chatId, turnOutcomeText(outcome)),
-    onTimeout: () => sendText(chatId, `Turn observation timed out after ${Math.round(config.turnTimeoutMs / 1000)}s.`)
-  });
+    onTerminal: (outcome) => send(turnOutcomeText(outcome)),
+    onTimeout: () => send(`Turn observation timed out after ${Math.round(config.turnTimeoutMs / 1000)}s.`)
+  }).finally(() => observingTurns.delete(key));
 }
 
 async function sendStatus(chatId) {
@@ -526,12 +533,13 @@ async function setChatModel(chatId, modelName) {
   await sendText(chatId, `Per-chat model set to: ${modelName}`);
 }
 
-async function sendText(chatId, text) {
+async function sendText(chatId, text, delivery) {
   // Try reply API first — keeps bot responses inside the same Feishu
   // thread/topic instead of spawning new standalone topics.
   // / 优先使用 reply API，确保 bot 回复留在话题群的同一条话题内。
   const state = await threadStore.getChat(chatId);
-  const replyToMessageId = state?.replyToMessageId || null;
+  const replyToMessageId = delivery ? delivery.replyToMessageId : state?.replyToMessageId;
+  const stillBound = () => !delivery || threadStore.observedTurn(chatId, delivery.threadId, delivery.turnId);
 
   const replyMessage =
     replyToMessageId
@@ -547,6 +555,7 @@ async function sendText(chatId, text) {
 
   let canReply = Boolean(replyMessage);
   for (const chunk of splitMessage(text, config.maxReplyChars)) {
+    if (!stillBound()) return;
     const body = {
       msg_type: "text",
       content: JSON.stringify({ text: chunk })
@@ -566,6 +575,7 @@ async function sendText(chatId, text) {
         console.warn("Feishu reply API failed; falling back to message create", error);
       }
     }
+    if (!stillBound()) return;
     const result = await createMessage({
       params: { receive_id_type: "chat_id" },
       data: { ...body, receive_id: chatId }

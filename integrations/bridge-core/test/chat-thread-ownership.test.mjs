@@ -19,7 +19,7 @@ const BRIDGE_WORKSPACE = "/fixture/bridge-workspace";
 async function until(check, label, timeoutMs = 30000) {
   const started = Date.now();
   for (;;) {
-    const value = check();
+    const value = await check();
     if (value) return value;
     if (Date.now() - started > timeoutMs) assert.fail(`timed out waiting for ${label}`);
     await new Promise((resolve) => setTimeout(resolve, 25));
@@ -264,6 +264,135 @@ test("wecom: a chat bound to a thread started outside the bridge cannot steer th
     assert.match(reply, NOT_OWNED);
     assert.ok(!stub.state.runtimeRequests.some((request) => /\/steer$/.test(request.route)), "no steer reaches the thread");
   }, { seedMap, seedThreads: [{ id: "thr-desktop", workspace: "/fixture/other-project", summary: `desktop work ${NOTE}`, runningTurnId: "turn-desktop" }] });
+});
+
+test("feishu: a prompt blocked by another turn leaves the chat delivery checkpoint alone", async () => {
+  const bridge = bridges.feishu;
+  const chatId = bridge.alice;
+  const threadId = "thr-busy";
+  await withBridge(bridge.name, bridge.env, async ({ stub, say, mapPath }) => {
+    await say(bridge.push(stub), chatId, "new prompt", /already has active turn turn-desktop/);
+    const chat = JSON.parse(await readFile(mapPath, "utf8")).chats[chatId];
+    assert.equal(chat.activeTurnId, null);
+    assert.equal(chat.lastSeq, 7);
+    assert.equal(turnPosts(stub, threadId).length, 0);
+  }, {
+    seedThreads: [{ id: threadId, workspace: BRIDGE_WORKSPACE, runningTurnId: "turn-desktop" }],
+    seedMap: {
+      chats: { [chatId]: { threadId, activeTurnId: null, lastSeq: 7 } },
+      threadOwners: [{ chatId, threadId, scope: "" }]
+    }
+  });
+});
+
+for (const newerTurn of [false, true]) {
+  test(`feishu: restart delivers the recorded turn that finished offline${newerTurn ? " while a newer turn is running" : ""}`, async () => {
+    const bridge = bridges.feishu;
+    const threadId = "thr-recovered";
+    const turnId = "turn-offline";
+    const chatId = bridge.alice;
+    await withBridge(bridge.name, bridge.env, async ({ stub, mapPath }) => {
+      const replies = () => stub.state.replies.filter((reply) => reply.to === chatId).map((reply) => reply.text);
+      await until(() => replies().includes("saved prefix and replayed suffix"), "saved turn output");
+      assert.ok(!replies().some((text) => text.includes("Approval required") || text.includes("other turn text")));
+      const chat = await until(async () => {
+        const saved = JSON.parse(await readFile(mapPath, "utf8")).chats[chatId];
+        return saved.activeTurnId === null && saved;
+      }, "terminal delivery checkpoint");
+      assert.equal(chat.lastSeq, 4);
+      assert.equal(chat.responseText, "");
+    }, {
+      seedMap: {
+        chats: { [chatId]: {
+          threadId, activeTurnId: turnId, lastSeq: 1, responseText: "saved prefix ",
+          authorizedIdentity: { chatId, chatType: "p2p", openId: `ou_${chatId}` }
+        } },
+        threadOwners: [{ chatId, threadId, scope: "" }]
+      },
+      prepare: (stub) => {
+        const thread = stub.seedThread({ id: threadId, workspace: BRIDGE_WORKSPACE });
+        thread.turns.push({ id: turnId, status: "completed" });
+        const add = (id, event, payload) => thread.events.push({
+          seq: thread.events.length + 1, thread_id: threadId, turn_id: id, event, payload
+        });
+        add(turnId, "item.delta", { kind: "agent_message", delta: "saved prefix " });
+        add(turnId, "approval.required", { id: "already-settled" });
+        add(turnId, "item.delta", { kind: "agent_message", delta: "and replayed suffix" });
+        add(turnId, "turn.completed", { turn: { status: "completed" } });
+        if (newerTurn) {
+          thread.turns.push({ id: "turn-next", status: "in_progress" });
+          add("turn-next", "item.delta", { kind: "agent_message", delta: "other turn text" });
+        }
+      }
+    });
+  });
+}
+
+async function withPausedFeishuReplay(run) {
+  const bridge = bridges.feishu;
+  const { alice, bob } = bridge;
+  const chat = (id, threadId, turnId) => ({
+    threadId, activeTurnId: turnId, lastSeq: 1, responseText: "prefix ",
+    authorizedIdentity: { chatId: id, chatType: "p2p", openId: `ou_${id}` }
+  });
+  const seedMap = {
+    chats: { [alice]: chat(alice, "thr-old", "turn-old"), [bob]: chat(bob, "thr-marker", "turn-marker") },
+    threadOwners: [{ chatId: alice, threadId: "thr-old", scope: "" }, { chatId: bob, threadId: "thr-marker", scope: "" }]
+  };
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  await withBridge(bridge.name, bridge.env, async ({ stub, say, mapPath }) => {
+    const checkpoint = async () => JSON.parse(await readFile(mapPath, "utf8")).chats[alice];
+    const finishReplay = async () => {
+      release();
+      await until(() => stub.state.replies.some((r) => r.to === bob && r.text === "prefix marker"), "next chat replay");
+    };
+    await until(() => stub.state.runtimeRequests.some((r) => r.route === "GET /v1/threads/thr-old/events"), "paused saved turn replay");
+    await run({ stub, say: (text, expect) => say(bridge.push(stub), alice, text, expect), checkpoint, finishReplay });
+  }, {
+    seedMap,
+    prepare: (stub) => {
+      for (const [threadId, turnId, delta] of [["thr-old", "turn-old", "old output"], ["thr-marker", "turn-marker", "marker"]]) {
+        const entry = stub.seedThread({ id: threadId, workspace: BRIDGE_WORKSPACE });
+        entry.turns.push({ id: turnId, status: "completed" });
+        entry.events.push(
+          { seq: 1, thread_id: threadId, turn_id: turnId, event: "item.delta", payload: { kind: "agent_message", delta: "prefix " } },
+          { seq: 2, thread_id: threadId, turn_id: turnId, event: "item.delta", payload: { kind: "agent_message", delta } },
+          { seq: 3, thread_id: threadId, turn_id: turnId, event: "turn.completed", payload: { turn: { status: "completed" } } }
+        );
+        if (threadId === "thr-old") entry.eventsGate = gate;
+      }
+    }
+  });
+}
+
+test("feishu: incoming prompts cannot replace a completed turn awaiting delivery", async () => {
+  await withPausedFeishuReplay(async ({ stub, say, checkpoint, finishReplay }) => {
+    await say("another prompt", /still delivering|awaiting delivery/i);
+    const held = await checkpoint();
+    assert.equal(held.activeTurnId, "turn-old");
+    assert.equal(held.lastSeq, 1);
+    assert.equal(held.responseText, "prefix ");
+    assert.equal(turnPosts(stub, "thr-old").length, 0);
+    await finishReplay();
+    assert.ok(stub.state.replies.some((r) => r.to === bridges.feishu.alice && r.text === "prefix old output"));
+    assert.equal((await checkpoint()).activeTurnId, null);
+  });
+});
+
+test("feishu: a replay that outlives a thread rebind cannot send or checkpoint into the new binding", async () => {
+  await withPausedFeishuReplay(async ({ stub, say, checkpoint, finishReplay }) => {
+    await say("/new", /Created thread/);
+    const fresh = await checkpoint();
+    assert.notEqual(fresh.threadId, "thr-old");
+    await finishReplay();
+    assert.ok(!stub.state.replies.some((r) => r.to === bridges.feishu.alice && r.text.includes("old output")));
+    const after = await checkpoint();
+    assert.equal(after.threadId, fresh.threadId);
+    assert.equal(after.activeTurnId, fresh.activeTurnId);
+    assert.equal(after.lastSeq, fresh.lastSeq);
+    assert.equal(after.responseText, fresh.responseText);
+  });
 });
 
 test("feishu: a chat bound to a thread started outside the bridge does not receive its running turn on restart", async () => {

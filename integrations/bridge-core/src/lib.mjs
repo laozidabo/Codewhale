@@ -319,11 +319,19 @@ export class ThreadStore {
     await this.save();
   }
 
-  async finishObservedTurn(chatId, threadId, turnId) {
+  observedTurn(chatId, threadId, turnId) {
     const current = this.data.chats[chatId];
-    if (turnId && current?.threadId === threadId && current.activeTurnId === turnId) {
-      await this.patchChat(chatId, { activeTurnId: null, updatedAt: new Date().toISOString() });
-    }
+    return turnId && current?.threadId === threadId && current.activeTurnId === turnId ? current : null;
+  }
+
+  async patchObservedTurn(chatId, threadId, turnId, patch) {
+    if (this.observedTurn(chatId, threadId, turnId)) await this.patchChat(chatId, patch);
+  }
+
+  async finishObservedTurn(chatId, threadId, turnId, cursor = {}) {
+    await this.patchObservedTurn(chatId, threadId, turnId, {
+      ...cursor, activeTurnId: null, updatedAt: new Date().toISOString()
+    });
   }
 
   /**
@@ -1106,6 +1114,8 @@ export async function observeTurn({
   responseText = "",
   timeoutMs,
   saveCursor,
+  saveTerminalCursor = saveCursor,
+  stillObserving = () => true,
   onDelta = (text) => text,
   onApproval = async () => {},
   onTerminal,
@@ -1119,7 +1129,7 @@ export async function observeTurn({
     const response = await fetchEvents(latestSeq, controller.signal);
     if (!response.ok) throw new Error(compactRuntimeError(response.status, await readJsonSafe(response)));
     for await (const record of readThreadEvents(response, threadId)) {
-      if (record.event === "stream.end") return false;
+      if (!stillObserving() || record.event === "stream.end") return false;
       latestSeq = Math.max(latestSeq, Number(record.seq || 0));
       if (turnId && record.turn_id === turnId) {
         if (record.event === "item.delta" && record.payload?.kind === "agent_message") {
@@ -1130,7 +1140,7 @@ export async function observeTurn({
         if (status) {
           const error = record.payload?.turn?.error || record.payload?.error || "";
           await onTerminal({ status, text, error });
-          await saveCursor({ lastSeq: latestSeq, responseText: "" });
+          await saveTerminalCursor({ lastSeq: latestSeq, responseText: "" });
           return true;
         }
       }

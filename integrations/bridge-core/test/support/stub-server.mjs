@@ -37,7 +37,7 @@ export async function startStub() {
     return raw ? JSON.parse(raw) : null;
   }
 
-  function runtime(req, res, url, body) {
+  async function runtime(req, res, url, body) {
     const route = `${req.method} ${url.pathname}`;
     state.runtimeRequests.push({ route, body, query: url.search });
     if (route === "GET /health") return json(res, 200, { status: "ok" });
@@ -90,6 +90,7 @@ export async function startStub() {
     }
     if (req.method === "GET" && rest === "events") {
       const since = Number(url.searchParams.get("since_seq") || 0);
+      if (entry.eventsGate) await entry.eventsGate;
       res.writeHead(200, { "content-type": "text/event-stream" });
       for (const record of entry.events.filter((event) => event.seq > since)) {
         res.write(`data: ${JSON.stringify(record)}\n\n`);
@@ -132,7 +133,7 @@ export async function startStub() {
         state.replies.push(body);
         return json(res, 200, { ok: true });
       }
-      return runtime(req, res, url, body);
+      return await runtime(req, res, url, body);
     } catch {
       json(res, 500, { message: "stub server error" });
     }

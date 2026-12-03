@@ -119,6 +119,7 @@ function environment(store, runtime, extra = {}) {
     streamTurnEvents: async (chat, thread, turn) => {
       const reopened = await ThreadStore.open(store.filePath, { actions: true });
       assert.ok(reopened.turnOrigin(chat, thread, turn), "origin must be durable before delivery");
+      await store.finishObservedTurn(chat, thread, turn);
       return true;
     }, ...extra
   };
@@ -403,6 +404,14 @@ test("Telegram and Feishu shipping inbound events retain the actual admitted hum
           assert.equal((await reopened.getChat(chat)).activeTurnId, turn, `${bridge} must persist the accepted turn before streaming`);
           assert.equal(reopened.turnOrigin(chat, thread, turn).actorId, actors[bridge]);
           delivered();
+          if (bridge === "feishu-bridge") {
+            runtime.state.events = [{ seq: 1, thread_id: thread, turn_id: turn, event: "turn.completed", payload: {} }];
+            const { streamTurnEvents } = await shipping(bridge, ["streamTurnEvents"], {
+              threadStore: store, observingTurns: new Set(), observeTurn, turnOutcomeText, authHeaders: runtime.authHeaders,
+              sendText: async () => {}, config: { runtimeUrl: runtime.runtimeUrl, turnTimeoutMs: 5000 }
+            });
+            return streamTurnEvents(chat, thread, turn, 0);
+          }
           return true;
         }
       });
