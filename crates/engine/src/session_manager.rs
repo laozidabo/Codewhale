@@ -5375,10 +5375,11 @@ impl SessionManager {
                         return Err(io::Error::new(
                             io::ErrorKind::InvalidData,
                             format!(
-                                "session is {:.1} MiB and the full-history transport limit is {:.1} MiB; {compaction} would still hand over {:.1} MiB, counting the conversation once, so nothing was changed",
+                                "session is {:.1} MiB and the full-history transport limit is {:.1} MiB; {compaction} would still hand over {:.1} MiB, counting the conversation once, so nothing was changed. Run `codewhale sessions export -- {}` to save the full session. If the extracted `session.json` fits the TUI file-load limit, open it with `/load <path-to-session.json>`.",
                                 mib(before),
                                 mib(limit as u64),
                                 mib(projected),
+                                id.trim(),
                             ),
                         ));
                     }

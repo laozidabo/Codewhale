@@ -865,6 +865,12 @@ by `/load`. Pause writes before archiving if every artifact must reflect the
 same instant; growing files are bounded to their recorded size and shrinking
 files abort the export.
 
+If `codewhale resume` or `codewhale fork` refuses a long session at the
+8 MiB full-history transport limit, you can still export it with the command
+above. In the TUI, `/load <path-to-session.json>` reads the extracted file
+directly and accepts files up to 256 MiB. Close any other window that has the
+same session open before loading it.
+
 To continue the exact running session from the web app, type `/rc` or launch
 with `codewhale rc`. Approve the one-time code in the system browser. While the
 lease is active, the browser owns new prompts and approvals and the terminal is
