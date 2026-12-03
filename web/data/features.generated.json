@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "683821d668e084766a01ac7e4fb2650313f4d974f85fc16810afd3a194d703f1"
+    "sha256": "cb61b5bac58e2b44c86b30ec9bf8a34255d31dc1fc1904b3f2bfc6f2a42574d5"
   },
   "features": [
     {
@@ -769,7 +769,7 @@
     {
       "id": "claude-settings-import",
       "name": "Claude settings import",
-      "summary": "/import-claude plans a reviewable import of Claude Code settings and servers.",
+      "summary": "/import-claude previews Claude settings and servers and reports source problems even when nothing can be imported.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
