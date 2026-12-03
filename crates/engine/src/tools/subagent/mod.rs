@@ -14586,11 +14586,16 @@ fn write_json_atomic(state_root: &Path, path: &Path, value: &DurableSubAgentStor
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let payload = serde_json::to_vec_pretty(value)?;
-    anyhow::ensure!(
-        payload.len() as u64 <= MAX_SUBAGENT_STATE_BYTES,
-        "delegated store exceeds the 16 MiB limit"
-    );
+    let mut payload = serde_json::to_vec_pretty(value)?;
+    if payload.len() as u64 > MAX_SUBAGENT_STATE_BYTES {
+        payload.clear();
+        serde_json::to_writer(&mut payload, value)?;
+        anyhow::ensure!(
+            payload.len() as u64 <= MAX_SUBAGENT_STATE_BYTES,
+            "delegated store exceeds the 16 MiB limit even in compact JSON ({} bytes)",
+            payload.len()
+        );
+    }
     codewhale_util::utils::write_atomic(path, &payload)?;
     if let Some(parent) = path.parent() {
         sync_subagent_store_directory(parent)?;

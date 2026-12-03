@@ -21113,6 +21113,76 @@ fn fanout_of_workers_with_huge_outputs_keeps_resident_state_bounded() {
 }
 
 #[test]
+fn delegated_store_commits_and_replays_terminal_receipt_at_pretty_size_limit() -> Result<()> {
+    let dir = tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let path = default_state_path(&root)?;
+    let manager = SubAgentManager::new(root.clone(), 2).with_state_path(path.clone());
+    let authority = manager.store_authority.as_ref().expect("store authority");
+    let worker_id = "agent_working";
+    let mut waiting = AgentWorkerRecord::new(make_worker_spec("agent_waiting", root.clone()), 1);
+    waiting.status = AgentWorkerStatus::WaitingForUser;
+    let mut worker = AgentWorkerRecord::new(make_worker_spec(worker_id, root.clone()), 1);
+    let mut previous = DurableSubAgentStore::from_legacy(PersistedSubAgentState {
+        workers: vec![waiting, worker.clone()],
+        ..Default::default()
+    });
+    let limit = MAX_SUBAGENT_STATE_BYTES as usize;
+    let padding = limit - 1 - serde_json::to_vec_pretty(&previous)?.len();
+    previous.state.workers[0]
+        .spec
+        .objective
+        .push_str(&"x".repeat(padding));
+    let old_bytes = serde_json::to_vec_pretty(&previous)?;
+    assert_eq!(old_bytes.len(), limit - 1);
+    fs::write(&path, old_bytes)?;
+
+    worker.status = AgentWorkerStatus::Completed;
+    worker.completed_at_ms = Some(2);
+    worker.result_summary = Some("completed work".to_owned());
+    let candidate = PersistedSubAgentState {
+        snapshot_sequence: 1,
+        workers: vec![worker.clone()],
+        ..Default::default()
+    };
+    for _ in 0..2 {
+        let _transaction = authority.begin()?;
+        let receipt = manager.persist_terminal_candidate(worker_id, candidate.clone())?;
+        assert_eq!(receipt.as_ref(), Some(&worker));
+    }
+    let committed = read_durable_subagent_store(&root, &path)?;
+    assert_eq!(committed.revision, 1);
+    assert_eq!(committed.state.workers.len(), 2);
+    assert!(committed.state.workers[0] == previous.state.workers[0]);
+    assert_eq!(committed.state.workers[1], worker);
+    assert!(serde_json::to_vec_pretty(&committed)?.len() > limit);
+    assert!(fs::metadata(path)?.len() <= MAX_SUBAGENT_STATE_BYTES);
+    Ok(())
+}
+
+#[test]
+fn delegated_store_rejects_oversized_compact_json_without_replacing_last_commit() -> Result<()> {
+    let dir = tempdir()?;
+    let root = dir.path().canonicalize()?;
+    let path = root.join("state.json");
+    let mut store = DurableSubAgentStore::from_legacy(PersistedSubAgentState::default());
+    write_json_atomic(&root, &path, &store)?;
+    let previous = fs::read(&path)?;
+    let worker = AgentWorkerRecord::new(make_worker_spec("agent_full", root.clone()), 1);
+    store.state.workers.push(worker);
+    let limit = MAX_SUBAGENT_STATE_BYTES as usize;
+    let padding = limit + 1 - serde_json::to_vec(&store)?.len();
+    store.state.workers[0]
+        .spec
+        .objective
+        .push_str(&"x".repeat(padding));
+    assert_eq!(serde_json::to_vec(&store)?.len(), limit + 1);
+    assert!(write_json_atomic(&root, &path, &store).is_err());
+    assert_eq!(fs::read(path)?, previous);
+    Ok(())
+}
+
+#[test]
 fn write_json_atomic_survives_concurrent_writers() {
     use std::sync::Arc;
     // Many threads persisting the same state.json concurrently (the real
