@@ -989,7 +989,13 @@ pub fn import_claude(contexts: CommandContexts<'_>, arg: Option<&str>) -> Config
                 facet.display_path(&outcome.report_path)
             ));
         } else {
-            message.push_str("\n(the report could not be written; the summary above is complete)");
+            message.push_str("\nThe import report could not be written.");
+            for (path, status) in &plan.sources {
+                message.push_str(&format!(
+                    "\n  · {}",
+                    status.describe(&facet.display_path(path))
+                ));
+            }
         }
         if bundle.is_some() && !artifacts.wrote_bundle {
             message.push_str("\n(the portable bundle could not be written)");
@@ -1358,6 +1364,7 @@ mod tests {
     use super::*;
     use codewhale_command_contract::config::{
         CommandClaudeApplyOutcome, CommandClaudeArtifacts, CommandClaudePlan, CommandConfigContext,
+        CommandSourceStatus,
     };
     use codewhale_command_contract::facets::CommandPresentationContext;
 
@@ -1596,11 +1603,21 @@ mod tests {
         );
     }
 
-    /// A config facet that panics the moment any method is touched, so a test
-    /// can prove the command validated capabilities before any effect.
-    struct PanicConfig;
+    enum ConfigFixture {
+        PanicOnAccess,
+        UnwritableImportReport,
+    }
 
-    impl CommandConfigContext for PanicConfig {
+    impl ConfigFixture {
+        fn expect_import(&self) {
+            assert!(
+                matches!(self, Self::UnwritableImportReport),
+                "config facet touched"
+            );
+        }
+    }
+
+    impl CommandConfigContext for ConfigFixture {
         fn mcp_config_path(&self) -> std::path::PathBuf {
             panic!("config facet touched")
         }
@@ -1680,26 +1697,59 @@ mod tests {
             panic!("config facet touched")
         }
         fn build_plan(&mut self) -> Option<CommandClaudePlan> {
-            panic!("config facet touched")
+            self.expect_import();
+            Some(CommandClaudePlan {
+                sources: vec![(
+                    ".claude.json".into(),
+                    CommandSourceStatus::InvalidJson("expected value".into()),
+                )],
+                ..Default::default()
+            })
         }
         fn write_artifacts(
             &mut self,
             _report: &str,
             _bundle: Option<&str>,
         ) -> CommandClaudeArtifacts {
-            panic!("config facet touched")
+            self.expect_import();
+            CommandClaudeArtifacts {
+                report_path: "report.md".into(),
+                bundle_path: "bundle.json".into(),
+                wrote_report: false,
+                wrote_bundle: false,
+            }
         }
         fn apply_import(
             &mut self,
             _plan: &CommandClaudePlan,
             _report_path: &std::path::Path,
-            _wrote_report: bool,
+            wrote_report: bool,
         ) -> CommandClaudeApplyOutcome {
-            panic!("config facet touched")
+            self.expect_import();
+            CommandClaudeApplyOutcome {
+                wrote_report,
+                ..Default::default()
+            }
         }
-        fn display_path(&self, _path: &std::path::Path) -> String {
-            panic!("config facet touched")
+        fn display_path(&self, path: &std::path::Path) -> String {
+            self.expect_import();
+            path.display().to_string()
         }
+    }
+
+    #[test]
+    fn apply_shows_the_source_diagnostic_when_the_report_cannot_be_written() {
+        let mut facet = ConfigFixture::UnwritableImportReport;
+        let contexts = CommandContexts::empty().with_config(&mut facet);
+        let message = import_claude(contexts, Some("--apply"))
+            .message
+            .expect("apply outcome");
+        assert!(message.contains("Nothing was applied."), "{message}");
+        assert!(message.contains("report could not be written"), "{message}");
+        assert!(
+            message.contains("invalid JSON: .claude.json (expected value)"),
+            "{message}"
+        );
     }
 
     /// Presentation that resolves every template except `failing`.
@@ -1961,8 +2011,7 @@ mod tests {
 
     #[test]
     fn config_fails_before_touching_the_facet_when_presentation_is_missing() {
-        // `PanicConfig` panics on any call: passing proves no effect ran.
-        let mut facet = PanicConfig;
+        let mut facet = ConfigFixture::PanicOnAccess;
         let contexts = CommandContexts::empty().with_config(&mut facet);
         let result = config(contexts, Some("search duckduckgo --save"));
         assert!(result.is_error);
@@ -1975,7 +2024,7 @@ mod tests {
 
     #[test]
     fn config_fails_before_mutating_when_a_required_template_is_missing() {
-        let mut facet = PanicConfig;
+        let mut facet = ConfigFixture::PanicOnAccess;
         let mut presentation = OneMissingTemplate("config_search_updated");
         let contexts = CommandContexts::empty()
             .with_config(&mut facet)

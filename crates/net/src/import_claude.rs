@@ -228,6 +228,25 @@ mod tests {
     }
 
     #[test]
+    fn a_present_source_without_importable_settings_keeps_its_report() {
+        let (_dir, home) = temp_home("report-only");
+        let path = home.join(".claude.json");
+        for contents in ["{}", "not json"] {
+            std::fs::write(&path, contents).expect("write source");
+            let (sources, claude, settings) = read_sources(&home);
+            let plan = build_plan(sources, claude, settings, &home, Vec::new());
+            assert!(!plan.is_empty(), "discarded report for {contents}");
+        }
+        std::fs::File::create(&path)
+            .unwrap()
+            .set_len(MAX_SOURCE_BYTES + 1)
+            .unwrap();
+        let (sources, claude, settings) = read_sources(&home);
+        let plan = build_plan(sources, claude, settings, &home, Vec::new());
+        assert!(!plan.is_empty(), "discarded oversize source report");
+    }
+
+    #[test]
     fn settings_env_splits_safe_and_skipped_without_ever_inlining_secret_values() {
         let (_dir, home) = temp_home("env");
         std::fs::create_dir_all(home.join(".claude")).expect("dir");
