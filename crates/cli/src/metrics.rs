@@ -1198,9 +1198,6 @@ fn read_subagent_state_file(path: &Path, since: Option<DateTime<Utc>>, rollup: &
             return;
         }
     };
-    if !rollup.admit_receipt_inspection(&value) {
-        return;
-    }
     let state = value
         .get("state")
         .filter(|state| state.is_object())
@@ -1215,6 +1212,9 @@ fn read_subagent_state_file(path: &Path, since: Option<DateTime<Utc>>, rollup: &
                 && ts.is_some_and(|t| t < cutoff)
             {
                 continue;
+            }
+            if !rollup.admit_receipt_inspection(worker) {
+                return;
             }
             if let Some(t) = &ts {
                 rollup.touch_ts(t);
@@ -1260,6 +1260,9 @@ fn read_subagent_state_file(path: &Path, since: Option<DateTime<Utc>>, rollup: &
                 && ts.is_some_and(|t| t < cutoff)
             {
                 continue;
+            }
+            if !rollup.admit_receipt_inspection(agent) {
+                return;
             }
             if let Some(t) = &ts {
                 rollup.touch_ts(t);
@@ -3393,6 +3396,63 @@ mod tests {
 
         assert_eq!(rollup.receipt_inspection_bytes, 0);
         assert_eq!(rollup.parsed_lines, 0);
+    }
+
+    #[test]
+    fn subagent_state_filters_each_receipt_before_charging_the_remaining_budget() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        let worker = serde_json::json!({
+            "spec": {"worker_id": "recent"}, "status": "completed", "completed_at_ms": 2000
+        });
+        let agent = serde_json::json!({"id": "undated", "status": "failed"});
+        let state = serde_json::json!({
+            "workers": [{"id": "old-worker", "created_at_ms": 1999}, worker],
+            "agents": [{"id": "old-agent", "updated_at_ms": 1999}, agent]
+        });
+        let limit = codewhale_engine::session_manager::SESSION_METADATA_READ_LIMIT;
+        let cutoff = DateTime::from_timestamp_millis(2000).unwrap();
+        for doc in [
+            &state,
+            &serde_json::json!({"store_schema": 3, "state": state}),
+        ] {
+            std::fs::write(&path, doc.to_string()).unwrap();
+            let mut rollup = Rollup {
+                receipt_inspection_bytes: limit
+                    - worker.to_string().len()
+                    - agent.to_string().len(),
+                ..Default::default()
+            };
+            read_subagent_state_file(&path, Some(cutoff), &mut rollup);
+            assert_eq!(rollup.agents.spawns, 2);
+            assert_eq!(rollup.agents.successes, 1);
+            assert_eq!(rollup.agents.failures, 1);
+            assert_eq!(rollup.receipt_inspection_bytes, limit);
+            assert_eq!(rollup.receipt_read_gaps, 0);
+            assert!(!rollup.receipt_inspection_exhausted);
+        }
+    }
+
+    #[test]
+    fn subagent_state_keeps_admitted_receipts_when_the_next_row_exceeds_the_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        let first = serde_json::json!({"id": "first", "status": "completed"});
+        let second = serde_json::json!({"id": "second", "status": "failed"});
+        let state = serde_json::json!({"workers": [first], "agents": [second]});
+        std::fs::write(&path, state.to_string()).unwrap();
+        let limit = codewhale_engine::session_manager::SESSION_METADATA_READ_LIMIT;
+        let mut rollup = Rollup {
+            receipt_inspection_bytes: limit - first.to_string().len() - second.to_string().len()
+                + 1,
+            ..Default::default()
+        };
+        read_subagent_state_file(&path, None, &mut rollup);
+        assert_eq!(rollup.agents.spawns, 1);
+        assert_eq!(rollup.agents.successes, 1);
+        assert_eq!(rollup.agents.failures, 0);
+        assert_eq!(rollup.receipt_read_gaps, 1);
+        assert!(rollup.receipt_inspection_exhausted);
     }
 
     #[test]

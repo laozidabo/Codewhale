@@ -1033,7 +1033,7 @@ owner = "crates/engine/src/tools/context_archive.rs"
 [[feature]]
 id = "usage-statistics"
 name = "Usage statistics"
-summary = "Read-only native usage subtotals and execution diagnostics; missing coverage stays explicit."
+summary = "Read-only usage totals and diagnostics report gaps. Out-of-range subagent receipts use no inspection budget."
 status = "experimental"
 surfaces = { tui = "partial" }
 since = "0.10.3"
