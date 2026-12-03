@@ -15,9 +15,8 @@
 //! send the request again inside one open (HTTP/1.1 fallback, HTTP retries);
 //! it does not track those sends individually.
 //!
-//! Phases that are owned by their own bound elsewhere — a tool batch (per-tool
-//! timeouts plus the UI tool-hang watchdog), a compaction pass, a human
-//! approval — are declared *parked* (`bound = None`) and never reported here.
+//! A compaction pass and a tool batch waiting on a delivered user-input
+//! request are parked (`bound = None`) and never reported here.
 //!
 //! The heartbeat is shared with the UI through `EngineHandle`, so the UI's own
 //! watchdog reads the engine's liveness directly instead of inferring it from
@@ -63,7 +62,7 @@ pub enum TurnPhase {
     AwaitingModel,
     /// Stream open; waiting on the next event.
     Streaming,
-    /// Planning or executing a tool batch (parked: per-tool bounds own it).
+    /// Planning or executing a tool batch.
     Tools,
     /// Automatic compaction pass (parked: the pass owns its bound).
     Compacting,
@@ -94,6 +93,7 @@ struct HeartbeatState {
     phase: TurnPhase,
     detail: Option<String>,
     bound: Option<Duration>,
+    bound_before_user_input: Option<Duration>,
     declared: Option<Duration>,
     last_progress: Instant,
     turn_id: Option<String>,
@@ -105,6 +105,14 @@ struct HeartbeatState {
     warned_seq: Option<u64>,
     /// Latest report, cleared by the next progress.
     stall: Option<StallReport>,
+}
+
+impl HeartbeatState {
+    fn touch(&mut self) {
+        self.last_progress = Instant::now();
+        self.progress_seq = self.progress_seq.wrapping_add(1);
+        self.stall = None;
+    }
 }
 
 /// Point-in-time view for the UI watchdog.
@@ -139,6 +147,7 @@ impl Default for TurnHeartbeat {
                 phase: TurnPhase::Idle,
                 detail: None,
                 bound: None,
+                bound_before_user_input: None,
                 declared: None,
                 last_progress: Instant::now(),
                 turn_id: None,
@@ -200,10 +209,9 @@ impl TurnHeartbeat {
             state.phase = phase;
             state.detail = detail.clone();
             state.bound = bound;
+            state.bound_before_user_input = None;
             state.declared = declared;
-            state.last_progress = Instant::now();
-            state.progress_seq = state.progress_seq.wrapping_add(1);
-            state.stall = None;
+            state.touch();
             changed
         });
         if let Some(turn_id) = changed {
@@ -221,10 +229,24 @@ impl TurnHeartbeat {
 
     /// Record progress inside the current phase.
     pub fn touch(&self) {
+        self.with_state(HeartbeatState::touch);
+    }
+
+    pub(super) fn park_for_user_input(&self) {
         self.with_state(|state| {
-            state.last_progress = Instant::now();
-            state.progress_seq = state.progress_seq.wrapping_add(1);
-            state.stall = None;
+            if state.phase == TurnPhase::Tools && state.bound.is_some() {
+                state.bound_before_user_input = state.bound.take();
+                state.touch();
+            }
+        });
+    }
+
+    pub(super) fn resume_after_user_input(&self) {
+        self.with_state(|state| {
+            if let Some(bound) = state.bound_before_user_input.take() {
+                state.bound = Some(bound);
+                state.touch();
+            }
         });
     }
 

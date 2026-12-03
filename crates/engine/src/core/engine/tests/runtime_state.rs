@@ -395,6 +395,65 @@ async fn an_open_user_input_question_is_not_charged_to_the_turn() {
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn user_input_parks_the_tool_watchdog_only_while_the_question_is_open() {
+    use turn_heartbeat::{TOOLS_PHASE_BOUND, TurnPhase};
+
+    let workspace = tempdir().unwrap();
+    let (mut engine, handle) = quiet_engine(EngineConfig {
+        user_input_responder: true,
+        user_input_timeout: None,
+        ..deterministic_engine_config(workspace.path())
+    });
+    let heartbeat = handle.turn_heartbeat();
+    let (events, mut received) = mpsc::channel(2);
+    engine.tx_event = events;
+    for drop_question in [false, true] {
+        heartbeat.enter(
+            TurnPhase::Tools,
+            Some("request_user_input, read_file".into()),
+            Some(TOOLS_PHASE_BOUND),
+        );
+        engine.tx_event.try_send(Event::status("queued")).unwrap();
+        {
+            let wait = engine.await_user_input("question", user_input_request());
+            tokio::pin!(wait);
+            assert!(futures_util::poll!(wait.as_mut()).is_pending());
+            assert_eq!(heartbeat.snapshot().bound, Some(TOOLS_PHASE_BOUND));
+            assert!(matches!(received.try_recv(), Ok(Event::Status { .. })));
+            assert!(futures_util::poll!(wait.as_mut()).is_pending());
+            assert!(matches!(
+                received.try_recv(),
+                Ok(Event::UserInputRequired { id, .. }) if id == "question"
+            ));
+            tokio::time::advance(TOOLS_PHASE_BOUND * 2).await;
+            let now = tokio::time::Instant::now();
+            assert!(heartbeat.detect_slow_at(now).is_none());
+            assert!(heartbeat.detect_stall_at(now).is_none());
+            if !drop_question {
+                let response = UserInputResponse { answers: vec![] };
+                let (accepted, result) =
+                    tokio::join!(biased; handle.submit_user_input("question", response), wait);
+                accepted.unwrap();
+                result.unwrap();
+            }
+        }
+        assert!(matches!(
+            received.try_recv(),
+            Ok(Event::UserInputClosed { id, .. }) if id == "question"
+        ));
+        let now = tokio::time::Instant::now();
+        assert_eq!(heartbeat.snapshot().bound, Some(TOOLS_PHASE_BOUND));
+        assert!(heartbeat.detect_stall_at(now).is_none());
+        let overdue = now + TOOLS_PHASE_BOUND + Duration::from_secs(1);
+        let report = heartbeat.detect_stall_at(overdue).unwrap();
+        assert_eq!(
+            report.detail.as_deref(),
+            Some("request_user_input, read_file")
+        );
+    }
+}
+
 #[tokio::test]
 async fn user_input_acknowledges_only_live_answer_or_cancellation() {
     for timeout in [None, Some(Duration::ZERO)] {

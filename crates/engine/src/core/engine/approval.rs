@@ -655,12 +655,14 @@ impl Engine {
         let cancel = self.cancel_token.clone();
         let cancel_suffix = self.cancel_reason_suffix();
         self.turn_wall_clock.begin_human_wait();
+        self.turn_heartbeat.park_for_user_input();
         let mut guard = UserInputWait {
             _invocation_pause: invocation_clock.map(crate::tools::codemode::PauseGuard::new),
             id: tool_id.to_string(),
             outcome: UserInputClosedOutcome::Cancelled,
             closed: Some(closed),
             clock: &mut self.turn_wall_clock,
+            heartbeat: &self.turn_heartbeat,
             decisions: &mut self.rx_user_input,
         };
         required.send(Event::UserInputRequired {
@@ -703,11 +705,13 @@ struct UserInputWait<'a> {
     outcome: UserInputClosedOutcome,
     closed: Option<tokio::sync::mpsc::Permit<'a, Event>>,
     clock: &'a mut codewhale_runtime::turn_budget::TurnWallClock,
+    heartbeat: &'a super::turn_heartbeat::TurnHeartbeat,
     decisions: &'a mut tokio::sync::mpsc::Receiver<UserInputDecision>,
 }
 
 impl Drop for UserInputWait<'_> {
     fn drop(&mut self) {
+        self.heartbeat.resume_after_user_input();
         while let Ok(decision) = self.decisions.try_recv() {
             decision.reject();
         }
