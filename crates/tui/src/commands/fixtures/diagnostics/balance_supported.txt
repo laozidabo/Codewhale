@@ -1,4 +1,0 @@
-command: /balance
-is_error: false
-message: <none>
-action: FetchBalance

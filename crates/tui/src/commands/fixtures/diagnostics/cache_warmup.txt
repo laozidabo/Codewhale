@@ -1,4 +1,0 @@
-command: /cache warmup
-is_error: false
-message: <none>
-action: CacheWarmup

@@ -1,4 +1,0 @@
-command: /preview-request
-is_error: false
-message: <none>
-action: PreviewOutboundRequest { json: false, base_prompt_only: false, hypothetical_prompt: None }

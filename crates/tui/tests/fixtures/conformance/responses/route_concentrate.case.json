@@ -1,5 +1,0 @@
-{
-  "kind": "route",
-  "provider": "concentrate",
-  "model": "gpt-5.6-sol"
-}

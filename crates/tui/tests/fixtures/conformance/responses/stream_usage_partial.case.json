@@ -1,8 +1,0 @@
-{
-  "kind": "stream",
-  "provider": "custom",
-  "model": "gpt-5.6",
-  "wire": "responses",
-  "system": "You are a coding assistant.",
-  "user": "Hello"
-}
